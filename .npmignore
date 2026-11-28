@@ -1,0 +1,5 @@
+
+# Local maintenance and working data
+.local/
+AGENTS.md
+.tmp/

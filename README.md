@@ -69,7 +69,4 @@ NotebookLM access uses an unofficial upstream integration and your Google accoun
 Google controls account features, quotas and subscription charges. The proxy adds
 no API service or per-request fee.
 
-See the [technical reference](https://github.com/kucharskill/mcp-nlm/blob/main/docs/technical.md)
-for cache keys, protocol behavior, authentication recovery and development checks.
-
 License: [MIT](LICENSE).
