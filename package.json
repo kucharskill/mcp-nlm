@@ -1,6 +1,6 @@
 {
   "name": "mcp-nlm",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "On-demand stdio proxy for the latest NotebookLM MCP server.",
   "type": "module",
   "license": "MIT",
