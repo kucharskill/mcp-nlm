@@ -54,3 +54,15 @@ test('all outbound upstream responses use the common advice channel only when lo
     assert.equal(proxy.child, undefined);
   }
 });
+
+
+test('expired auth without a terminal hint explains explicit login and user interaction', () => {
+  const structuredContent = { status: 'expired', headless_error: 'Saved credentials were rejected' };
+  const source = { jsonrpc: '2.0', id: 1, result: { structuredContent } };
+  const output = addCliAdvice(source);
+  assert.strictEqual(output.result.structuredContent, structuredContent);
+  assert.ok(output.result.content[0].text.includes('tell the user'));
+  assert.ok(output.result.content[0].text.includes('then call nlm_login'));
+  assert.ok(output.result.content[0].text.includes('automatically reloads'));
+  assert.strictEqual(addCliAdvice(output), output);
+});

@@ -44,15 +44,17 @@ code until restarted.
 - `nlm_login` starts upstream login with its managed browser profile. A browser
   window may open for the user to sign in. Use `{"profile":"work"}` to choose a
   saved profile, or `{"check":true}` to check current login without interactive login.
-  New profiles use file storage. After successful login, call upstream `refresh_auth`
-  to reload credentials in an already running MCP backend.
+  New profiles use file storage. After successful login, the tool automatically calls upstream `refresh_auth`
+  and reports whether the MCP backend reloaded the credentials.
 - `nlm_native_cli` runs any upstream CLI command. Pass arguments as an array, for
   example `{"args":["login","--check"]}`. Omit arguments for help. Optional `cwd`
   selects the command's working directory. Commands retain their normal CLI effects.
 
 Both tools return stdout, stderr and the exit code. They share the MCP backend's
 `NOTEBOOKLM_MCP_CLI_PATH` and environment. CLI commands run without a shell and
-are stopped if canceled or if the client disconnects. Output is limited to 1 MiB
+are stopped if the client disconnects. Canceling `nlm_login` lets it finish and
+refresh credentials while suppressing the canceled reply; other CLI calls stop
+on cancellation. Output is limited to 1 MiB
 per stream while the remaining output is drained.
 
 The default data directory is `<OS temp>/uvx/nlm/data`. Set
@@ -65,18 +67,18 @@ uvx --from notebooklm-mcp-cli@latest nlm login --storage file
 ```
 
 When an upstream tool returns an explicit authentication error, the adapter tries
-`refresh_auth` once. If that refresh, or a client-initiated `refresh_auth`, confirms
-expired credentials, the adapter runs `nlm_login` and then reloads credentials once.
-The managed browser may open and require user interaction. The MCP request stays
-open while recovery runs; the original business operation is never retried.
+`refresh_auth` once and preserves the original operation's result. It never starts
+interactive login automatically or retries a business operation. Failed refreshes
+and upstream CLI suggestions receive a note directing the agent to `nlm_login`,
+after telling the user that a browser may open and require sign-in.
 
-Concurrent adapters sharing a data directory serialize browser login and reuse
-completion for the same profile when their requests overlap. A failed login is
-also shared with those callers. Cancellation stops an unneeded owned login;
-canceling a waiting process leaves the owner's attempt running. Coordination keeps
-only a completion timestamp and exit code under `.mcp-login` in the data directory,
-without command output or credentials. Transport errors and unrelated failures do
-not trigger interactive login.
+Explicit `nlm_login` calls are coordinated across adapters sharing a data directory,
+so overlapping requests for the same profile share one browser login. After login
+each adapter refreshes its own backend. The result includes `auth_refreshed` and
+the refresh response; a failed refresh is reported as an error without another login.
+The coordination record stores only completion time and exit code, never command
+output or credentials. `nlm_login(check=true)` only checks login and does not reload
+the backend.
 
 NotebookLM access uses an unofficial upstream integration and your Google account.
 Google controls account features, quotas and subscription charges. The proxy adds

@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { mkdir, mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-test('two MCP processes share login between explicit refresh and automatic recovery', async t => {
+test('two MCP processes share explicit login and each refreshes its own backend', async t => {
   await mkdir('.tmp/tests', { recursive: true });
   const directory = await mkdtemp(resolve('.tmp/tests/recovery-'));
   const log = join(directory, 'logins.jsonl'); await writeFile(log, '');
@@ -31,13 +31,12 @@ test('two MCP processes share login between explicit refresh and automatic recov
   }
   await Promise.all(clients.map(c => c.call('stats')));
   const [direct, automatic] = await Promise.all([
-    clients[0].call('tools/call', { name: 'refresh_auth', arguments: { profile: 'recover' } }),
-    clients[1].call('tools/call', { name: 'expired', arguments: { profile: 'recover' } }),
+    clients[0].call('tools/call', { name: 'nlm_login', arguments: { profile: 'recover' } }),
+    clients[1].call('tools/call', { name: 'nlm_login', arguments: { profile: 'recover' } }),
   ]);
-  assert.equal(direct.result.structuredContent.status, 'success');
-  assert.equal(automatic.result.isError, true);
-  assert.ok(direct.result.content.some(block => block.text?.includes('shared nlm_login')));
+  assert.equal(direct.result.structuredContent.auth_refreshed, true);
+  assert.equal(automatic.result.structuredContent.auth_refreshed, true);
   assert.equal((await readFile(log, 'utf8')).trim().split('\n').length, 1);
   const counts = await Promise.all(clients.map(c => c.call('stats')));
-  assert.deepEqual(counts.map(c => c.result), [{ refreshCount: 2, operationCount: 0 }, { refreshCount: 2, operationCount: 1 }]);
+  assert.deepEqual(counts.map(c => c.result), [{ refreshCount: 1, operationCount: 0 }, { refreshCount: 1, operationCount: 0 }]);
 });

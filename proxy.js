@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
-import { nativeTools, nativeArguments, runNative, killTree } from './native-cli.js';
+import { nativeTools, nativeArguments, runNative, killTree, cliResult } from './native-cli.js';
 import { sharedLogin } from './login.js';
 
 const key = id => JSON.stringify(id);
@@ -24,7 +24,7 @@ function authFailure(result) {
   return /authentication|unauthenticated|credentials? (?:have |has )?expired|no auth(?:entication)? found|run ['"`]?nlm login/i.test(error || '');
 }
 
-const cliAdvice = "This MCP session supports login via nlm_login and other CLI commands via nlm_native_cli. These tools inherit this MCP session's browser and profile settings.";
+const cliAdvice = "This MCP session supports login via nlm_login and other CLI commands via nlm_native_cli. If sign-in is required, tell the user that a browser may open and they may need to sign in, then call nlm_login. A successful nlm_login automatically reloads credentials via refresh_auth. These tools inherit this MCP session's browser and profile settings.";
 
 // Inspect human-facing text only; schemas and structured results remain untouched.
 export function addCliAdvice(message) {
@@ -47,9 +47,9 @@ export function addCliAdvice(message) {
       if (mapped.some((tool, i) => tool !== tools[i])) tools = mapped;
     }
     let content = result.content;
-    if (Array.isArray(content) && content.some(block => block.type === 'text' && suggestsCli(block.text))
-        && !content.some(block => block.type === 'text' && block.text?.includes(cliAdvice))) {
-      content = [...content, { type: 'text', text: cliAdvice }];
+    if ((refreshFailed(message) || authFailure(result) || (Array.isArray(content) && content.some(block => block.type === 'text' && suggestsCli(block.text))))
+        && !(content || []).some(block => block.type === 'text' && block.text?.includes(cliAdvice))) {
+      content = [...(content || []), { type: 'text', text: cliAdvice }];
     }
     if (instructions !== result.instructions || tools !== result.tools || content !== result.content) {
       result = { ...result, ...(instructions === result.instructions ? {} : { instructions }),
@@ -65,7 +65,6 @@ export class StdioProxy {
   constructor({ command, args = [], cwd = process.cwd(), env = process.env, nativeArgs, onExit = () => {} }) {
     Object.assign(this, { command, args: [...args], cwd, env: { ...env }, nativeArgs, onExit });
     this.requests = new Map();
-    this.requestTimes = new Map();
     this.internalPrefix = `proxy-refresh-${randomUUID()}-`;
     this.localCalls = new Map();
     this.refreshes = new Map();
@@ -106,9 +105,8 @@ export class StdioProxy {
     if (message.method === 'notifications/cancelled') {
       const id = key(message.params?.requestId);
       const local = this.localCalls.get(id);
-      if (local) { local.controller.abort(); return; }
+      if (local) { local.canceled = true; if (!local.finishLogin) local.controller.abort(); return; }
       this.requests.delete(id);
-      this.requestTimes.delete(id);
     }
     if (this.nativeArgs && message.method === 'tools/call' && Object.hasOwn(message, 'id') && nativeTools.some(tool => tool.name === message.params?.name)) {
       this.callLocal(message); return;
@@ -118,11 +116,10 @@ export class StdioProxy {
     try {
       await this.ensureStarted();
       if (this.closed) return;
-      if (request) { this.requests.set(key(message.id), message); this.requestTimes.set(key(message.id), Date.now()); }
+      if (request) { this.requests.set(key(message.id), message); }
       this.child.stdin.write(line + '\n');
     } catch (error) {
       this.requests.delete(key(message.id));
-      this.requestTimes.delete(key(message.id));
       if (request) this.emit({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: error.message } });
     }
   }
@@ -143,7 +140,6 @@ export class StdioProxy {
       this.child = null;
       for (const request of this.requests.values()) this.emit({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message: `Upstream exited (${signal || code})` } });
       this.requests.clear();
-      this.requestTimes.clear();
       for (const finish of this.refreshes.values()) finish(null);
       if (!this.closed) { void this.close(); this.onExit(code || 1); }
     });
@@ -165,17 +161,16 @@ export class StdioProxy {
       message = { ...message, result: { ...message.result, tools: [...message.result.tools.filter(tool => !names.has(tool.name)), ...nativeTools] } };
       raw = JSON.stringify(message);
     }
-    if (request?.method === 'tools/call' && (request.params.name === 'refresh_auth' ? refreshFailed(message) : authFailure(message.result))) {
-      const since = this.requestTimes.get(id);
-      this.requests.delete(id); this.requestTimes.delete(id);
+    if (request?.method === 'tools/call' && request.params.name !== 'refresh_auth' && authFailure(message.result)) {
+      this.requests.delete(id);
       this.callLocal(request, async signal => {
-        const outcome = await this.recover(request, request.params.name === 'refresh_auth' ? message : null, since, signal);
-        const result = request.params.name === 'refresh_auth' && outcome.response?.result ? outcome.response.result : message.result;
+        const outcome = await this.recover(request, signal);
+        const result = message.result;
         return { ...result, content: [...(result.content || []), { type: 'text', text: outcome.notice }] };
       });
       return;
     }
-    if (!message.method) { this.requests.delete(id); this.requestTimes.delete(id); }
+    if (!message.method) this.requests.delete(id);
     this.emit(message, raw);
   }
   native(name, input, signal) {
@@ -186,20 +181,31 @@ export class StdioProxy {
     return sharedLogin({ directory: this.env.NOTEBOOKLM_MCP_CLI_PATH || this.cwd, profile: profile || '', since, signal,
       run: loginSignal => this.native('nlm_login', input, loginSignal) });
   }
+  async loginAndRefresh(request, since, signal) {
+    const result = await this.login(request.params.arguments?.profile, since, signal, request.params.arguments);
+    if (result.isError) return result;
+    signal.throwIfAborted();
+    await this.ensureStarted();
+    signal.throwIfAborted();
+    const response = await this.refresh(request, signal);
+    const payload = { ...result.structuredContent, auth_refreshed: refreshSucceeded(response),
+      refresh_auth: response?.result || { error: response?.error?.message || 'Authentication refresh did not complete' } };
+    return { ...cliResult(payload), ...(!payload.auth_refreshed ? { isError: true } : {}) };
+  }
   callLocal(message, action) {
     const controller = new AbortController();
     const since = Date.now();
-    const operation = { controller };
+    const operation = { controller, finishLogin: !action && message.params.name === 'nlm_login' && !message.params.arguments?.check, canceled: false };
     this.localCalls.set(key(message.id), operation);
     operation.done = (async () => {
       const typed = modern(this.protocolVersion) ? { resultType: 'complete' } : {};
       try {
         const result = await (action ? action(controller.signal) : message.params.name === 'nlm_login' && !message.params.arguments?.check
-          ? this.login(message.params.arguments?.profile, since, controller.signal, message.params.arguments)
+          ? this.loginAndRefresh(message, since, controller.signal)
           : this.native(message.params.name, message.params.arguments, controller.signal));
-        if (!this.closed && !controller.signal.aborted) this.emit({ jsonrpc: '2.0', id: message.id, result: { ...typed, ...result } });
+        if (!this.closed && !operation.canceled && !controller.signal.aborted) this.emit({ jsonrpc: '2.0', id: message.id, result: { ...typed, ...result } });
       } catch (error) {
-        if (!this.closed && !controller.signal.aborted) this.emit({ jsonrpc: '2.0', id: message.id, result: { ...typed, isError: true, content: [{ type: 'text', text: error.message }] } });
+        if (!this.closed && !operation.canceled && !controller.signal.aborted) this.emit({ jsonrpc: '2.0', id: message.id, result: { ...typed, isError: true, content: [{ type: 'text', text: error.message }] } });
       } finally { this.localCalls.delete(key(message.id)); }
     })();
   }
@@ -218,25 +224,19 @@ export class StdioProxy {
       catch { finish(null); }
     });
   }
-  async recover(request, initial, since, signal) {
+  async recover(request, signal) {
     const profile = request.params.arguments?.profile || '';
     let attempt = this.recoveries.get(profile);
     if (!attempt) {
       const controller = new AbortController();
       attempt = { controller, subscribers: new Set() };
       attempt.done = Promise.resolve().then(async () => {
-        let response = initial || await this.refresh(request, controller.signal);
-        let login = false;
-        if (this.nativeArgs && refreshFailed(response) && !controller.signal.aborted) {
-          login = true;
-          const result = await this.login(profile, since, controller.signal);
-          if (!result.isError) response = await this.refresh(request, controller.signal);
-        }
+        const response = await this.refresh(request, controller.signal);
         const notice = refreshSucceeded(response)
-          ? `Proxy: authentication was refreshed successfully${login ? ' after shared nlm_login' : ''}. The original operation was not retried.`
-          : `Proxy: authentication recovery failed${login ? ' after one shared nlm_login attempt' : ''}. The original operation was not retried.`;
+          ? 'Proxy: authentication was refreshed successfully. The original operation was not retried.'
+          : 'Proxy: authentication refresh failed. Tell the user they may need to sign in through a browser, then call nlm_login. The original operation was not retried.';
         return { response, notice };
-      }).catch(() => ({ response: initial, notice: 'Proxy: authentication recovery did not complete. The original operation was not retried.' }))
+      }).catch(() => ({ response: null, notice: 'Proxy: authentication recovery did not complete. The original operation was not retried.' }))
         .finally(() => this.recoveries.delete(profile));
       this.recoveries.set(profile, attempt);
     }

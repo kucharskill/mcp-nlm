@@ -82,10 +82,11 @@ test('native CLI preserves argv, cwd, shared data path, output and exit code wit
 });
 
 test('login and login check use upstream CLI and the same profile directory', async t => {
-  const s = await setup(t);
+  const s = await setup(t, true);
   const login = (await s.request('tools/call', { name: 'nlm_login', arguments: { profile: 'work profile' } })).result.structuredContent;
   assert.deepEqual(JSON.parse(login.stdout).args, ['login', '--storage', 'file', '--profile', 'work profile']);
-  assert.ok(login.next_step.includes('refresh_auth'));
+  assert.equal(login.auth_refreshed, true);
+  assert.equal(login.refresh_auth.structuredContent.status, 'success');
   const check = (await s.request('tools/call', { name: 'nlm_login', arguments: { check: true } })).result.structuredContent;
   assert.deepEqual(JSON.parse(check.stdout).args, ['login', '--storage', 'file', '--check']);
   const help = (await s.request('tools/call', { name: 'nlm_native_cli' })).result.structuredContent;
@@ -165,75 +166,86 @@ test('failed auth refresh retains original failure and suggests login without re
   const result = (await s.request('tools/call', { name: 'expired', arguments: { profile: 'fail' } })).result;
   assert.equal(result.isError, true);
   assert.equal(result.content[0].text, 'Authentication expired. Run nlm login');
-  assert.ok(result.content[1].text.includes('recovery failed'));
+  assert.ok(result.content[1].text.includes('refresh failed'));
   assert.deepEqual((await s.request('stats')).result, { refreshCount: 1, operationCount: 1 });
 });
 
 
-for (const name of ['refresh_auth', 'expired']) test(`failed ${name} performs one login and reload without repeating business work`, async t => {
-  const s = await setup(t, true);
-  s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl');
-  s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state');
-  await writeFile(s.proxy.env.LOGIN_LOG, '');
-  const response = await s.request('tools/call', { name, arguments: { profile: 'recover' } });
-  assert.ok(response.result.content.some(block => block.text?.includes('after shared nlm_login')));
-  if (name === 'refresh_auth') assert.equal(response.result.structuredContent.status, 'success');
-  else assert.equal(response.result.isError, true);
-  assert.equal((await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim().split('\n').length, 1);
-  assert.deepEqual((await s.request('stats')).result, { refreshCount: 2, operationCount: name === 'expired' ? 1 : 0 });
-});
 
-test('generic failures and JSON-RPC errors never start interactive login', async t => {
-  const s = await setup(t, true);
-  for (const profile of ['generic', 'rpc-error']) {
-    const result = await s.request('tools/call', { name: 'refresh_auth', arguments: { profile } });
-    assert.ok(profile === 'generic' ? result.result.structuredContent.status === 'error' : result.error);
-  }
-  assert.equal((await readdir(s.dir)).includes('data'), false);
-});
-
-test('failed login does not cause a second refresh or business-operation retry', async t => {
-  const s = await setup(t, true);
-  s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state'); s.proxy.env.LOGIN_FAIL = '1';
-  await writeFile(s.proxy.env.LOGIN_LOG, '');
-  const response = await s.request('tools/call', { name: 'expired', arguments: { profile: 'recover' } });
-  assert.equal(response.result.isError, true); assert.ok(response.result.content.some(block => block.text?.includes('one shared nlm_login')));
-  assert.deepEqual((await s.request('stats')).result, { refreshCount: 1, operationCount: 1 });
-});
-
-
-test('canceling one subscriber does not stop recovery needed by another', async t => {
+for (const name of ['refresh_auth', 'expired']) test(`failed ${name} suggests explicit login and never opens a browser`, async t => {
   const s = await setup(t, true);
   s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state');
   await writeFile(s.proxy.env.LOGIN_LOG, '');
-  for (const id of [200, 201]) s.send({ id, method: 'tools/call', params: { name: 'expired', arguments: { profile: 'recover' } } });
-  await until(async () => !!(await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim());
+  const response = await s.request('tools/call', { name, arguments: { profile: 'recover' } });
+  assert.ok(response.result.content.some(block => block.text?.includes('tell the user')));
+  assert.ok(response.result.content.some(block => block.text?.includes('nlm_login')));
+  assert.equal((await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim(), '');
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 1, operationCount: name === 'expired' ? 1 : 0 });
+});
+
+test('explicit login automatically refreshes the running backend', async t => {
+  const s = await setup(t, true);
+  s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state');
+  await writeFile(s.proxy.env.LOGIN_LOG, '');
+  await s.request('stats');
+  const response = await s.request('tools/call', { name: 'nlm_login', arguments: { profile: 'recover' } });
+  assert.equal(response.result.structuredContent.auth_refreshed, true);
+  assert.equal(response.result.structuredContent.refresh_auth.structuredContent.status, 'success');
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 1, operationCount: 0 });
+});
+
+test('failed explicit login does not refresh or retry', async t => {
+  const s = await setup(t, true);
+  s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state'); s.proxy.env.LOGIN_FAIL = '1';
+  await writeFile(s.proxy.env.LOGIN_LOG, '');
+  const response = await s.request('tools/call', { name: 'nlm_login', arguments: { profile: 'recover' } });
+  assert.equal(response.result.isError, true); assert.equal(s.proxy.child, undefined);
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 0, operationCount: 0 });
+});
+
+test('failed post-login refresh is reported without a login loop', async t => {
+  const s = await setup(t, true);
+  s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state');
+  await writeFile(s.proxy.env.LOGIN_LOG, '');
+  const response = await s.request('tools/call', { name: 'nlm_login', arguments: { profile: 'recover-broken' } });
+  assert.equal(response.result.isError, true); assert.equal(response.result.structuredContent.auth_refreshed, false);
+  assert.equal((await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim().split('\n').length, 1);
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 1, operationCount: 0 });
+});
+
+test('canceling one subscriber does not stop a shared refresh', async t => {
+  const s = await setup(t, true);
+  for (const id of [200, 201]) s.send({ id, method: 'tools/call', params: { name: 'expired', arguments: { profile: 'late' } } });
+  await until(() => s.proxy.recoveries.size === 1 && s.proxy.localCalls.size === 2);
   s.send({ method: 'notifications/cancelled', params: { requestId: 200 } });
   await until(() => s.messages.some(m => m.id === 201));
   assert.equal(s.messages.some(m => m.id === 200), false);
-  assert.ok(s.messages.find(m => m.id === 201).result.content.some(block => block.text?.includes('refreshed successfully')));
-  assert.deepEqual((await s.request('stats')).result, { refreshCount: 2, operationCount: 2 });
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 1, operationCount: 2 });
 });
 
-test('disconnect stops an owned fallback login and releases its lock', async t => {
+test('disconnect stops an explicit login and releases its lock', async t => {
   const s = await setup(t, true);
   s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state'); s.proxy.env.LOGIN_WAIT_MS = '10000';
   await writeFile(s.proxy.env.LOGIN_LOG, '');
-  s.send({ id: 200, method: 'tools/call', params: { name: 'refresh_auth', arguments: { profile: 'recover' } } });
+  s.send({ id: 200, method: 'tools/call', params: { name: 'nlm_login', arguments: { profile: 'recover' } } });
   let pid; await until(async () => { const lines = (await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim(); if (lines) pid = JSON.parse(lines).pid; return !!pid; });
-  await s.proxy.close();
-  assert.throws(() => process.kill(pid, 0));
+  await s.proxy.close(); assert.throws(() => process.kill(pid, 0));
   assert.equal(s.messages.some(m => m.id === 200), false);
   assert.equal((await readdir(s.proxy.env.NOTEBOOKLM_MCP_CLI_PATH)).includes('.mcp-login.lock'), false);
 });
 
 
-test('a rejected post-login refresh ends recovery without a login loop', async t => {
+test('canceling explicit login suppresses its reply but finishes login and backend refresh', async t => {
   const s = await setup(t, true);
   s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state');
   await writeFile(s.proxy.env.LOGIN_LOG, '');
-  const response = await s.request('tools/call', { name: 'refresh_auth', arguments: { profile: 'recover-broken' } });
-  assert.equal(response.result.structuredContent.status, 'expired');
-  assert.equal((await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim().split('\n').length, 1);
-  assert.deepEqual((await s.request('stats')).result, { refreshCount: 2, operationCount: 0 });
+  await s.request('stats');
+  s.send({ id: 200, method: 'tools/call', params: { name: 'nlm_login', arguments: { profile: 'recover' } } });
+  await until(async () => !!(await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim());
+  s.send({ method: 'notifications/cancelled', params: { requestId: 200 } });
+  assert.deepEqual((await s.request('ping')).result, {});
+  await until(() => !s.proxy.localCalls.size);
+  assert.equal(await readFile(s.proxy.env.AUTH_STATE_FILE, 'utf8'), 'valid');
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 1, operationCount: 0 });
+  assert.equal(s.messages.some(message => message.id === 200), false);
 });

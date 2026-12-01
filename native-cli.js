@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 export const nativeTools = [
   {
     name: 'nlm_login',
-    description: 'Sign in to NotebookLM using the upstream managed browser profile and the same data directory as this MCP server. A browser window may open and require user interaction. Set check=true to check existing login instead. After successful login, call refresh_auth to reload credentials in an already running MCP backend.',
+    description: 'Sign in to NotebookLM using the upstream managed browser profile and the same data directory as this MCP server. Tell the user a browser window may open and require sign-in. Set check=true to check existing login instead. After successful login, this tool automatically calls refresh_auth to reload credentials in the MCP backend. Cancellation suppresses the reply but lets login and refresh finish while the adapter remains connected.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {
       profile: { type: 'string', minLength: 1, description: 'Optional saved profile name.' },
       check: { type: 'boolean', description: 'Check the saved login without starting interactive login.' },
@@ -76,7 +76,6 @@ export async function runNative({ command, args, cwd, env, name, input = {}, sig
     });
     signal.throwIfAborted();
     const payload = { ...output, ...status };
-    if (name === 'nlm_login' && !input.check && status.exit_code === 0) payload.next_step = 'Call refresh_auth to reload credentials if the MCP backend was already running.';
     return cliResult(payload);
   } finally { signal.removeEventListener('abort', stop); }
 }
