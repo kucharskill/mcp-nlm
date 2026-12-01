@@ -24,6 +24,43 @@ function authFailure(result) {
   return /authentication|unauthenticated|credentials? (?:have |has )?expired|no auth(?:entication)? found|run ['"`]?nlm login/i.test(error || '');
 }
 
+const cliAdvice = "This MCP session supports login via nlm_login and other CLI commands via nlm_native_cli. These tools inherit this MCP session's browser and profile settings.";
+
+// Inspect human-facing text only; schemas and structured results remain untouched.
+export function addCliAdvice(message) {
+  const suggestsCli = text => {
+    if (typeof text !== 'string' || text.includes(cliAdvice)) return false;
+    const plain = text.replace(/[`"']/g, '').replace(/\s+/g, ' ');
+    return /\bnlm\s+(?!cli\b|mcp\b)[a-z][\w-]*\b/i.test(plain) && (/\b(?:bash|terminal|shell|command[- ]line)\b/i.test(plain)
+      || /\b(?:run|execute|invoke|try|use)\b.{0,100}\bnlm\s+[a-z][\w-]*\b/i.test(plain));
+  };
+  const append = text => suggestsCli(text) ? text + '\n\n' + cliAdvice : text;
+  let result = message.result;
+  if (result && typeof result === 'object') {
+    const instructions = append(result.instructions);
+    let tools = result.tools;
+    if (Array.isArray(tools)) {
+      const mapped = tools.map(tool => {
+        const description = append(tool?.description);
+        return description === tool?.description ? tool : { ...tool, description };
+      });
+      if (mapped.some((tool, i) => tool !== tools[i])) tools = mapped;
+    }
+    let content = result.content;
+    if (Array.isArray(content) && content.some(block => block.type === 'text' && suggestsCli(block.text))
+        && !content.some(block => block.type === 'text' && block.text?.includes(cliAdvice))) {
+      content = [...content, { type: 'text', text: cliAdvice }];
+    }
+    if (instructions !== result.instructions || tools !== result.tools || content !== result.content) {
+      result = { ...result, ...(instructions === result.instructions ? {} : { instructions }),
+        ...(tools === result.tools ? {} : { tools }), ...(content === result.content ? {} : { content }) };
+    }
+  }
+  const errorMessage = append(message.error?.message);
+  const error = errorMessage === message.error?.message ? message.error : { ...message.error, message: errorMessage };
+  return result === message.result && error === message.error ? message : { ...message, ...(result === message.result ? {} : { result }), ...(error === message.error ? {} : { error }) };
+}
+
 export class StdioProxy {
   constructor({ command, args = [], cwd = process.cwd(), env = process.env, nativeArgs, onExit = () => {} }) {
     Object.assign(this, { command, args: [...args], cwd, env: { ...env }, nativeArgs, onExit });
@@ -46,7 +83,10 @@ export class StdioProxy {
     });
     this.lines.on('close', () => { void this.close(); });
   }
-  emit(message) { this.output.write(JSON.stringify(message) + '\n'); }
+  emit(message, raw) {
+    const outgoing = this.nativeArgs ? addCliAdvice(message) : message;
+    this.output.write((outgoing === message && raw !== undefined ? raw : JSON.stringify(outgoing)) + '\n');
+  }
   write(message) { this.child.stdin.write(JSON.stringify(message) + '\n'); }
   localPing(message) {
     if (message?.method !== 'ping') return false;
@@ -136,7 +176,7 @@ export class StdioProxy {
       return;
     }
     if (!message.method) { this.requests.delete(id); this.requestTimes.delete(id); }
-    this.output.write(raw + '\n');
+    this.emit(message, raw);
   }
   native(name, input, signal) {
     return runNative({ command: this.command, args: this.nativeArgs, cwd: this.cwd, env: this.env, name, input, signal });

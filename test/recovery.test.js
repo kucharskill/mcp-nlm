@@ -36,7 +36,7 @@ test('two MCP processes share login between explicit refresh and automatic recov
   ]);
   assert.equal(direct.result.structuredContent.status, 'success');
   assert.equal(automatic.result.isError, true);
-  assert.ok(direct.result.content.at(-1).text.includes('shared nlm_login'));
+  assert.ok(direct.result.content.some(block => block.text?.includes('shared nlm_login')));
   assert.equal((await readFile(log, 'utf8')).trim().split('\n').length, 1);
   const counts = await Promise.all(clients.map(c => c.call('stats')));
   assert.deepEqual(counts.map(c => c.result), [{ refreshCount: 2, operationCount: 0 }, { refreshCount: 2, operationCount: 1 }]);
