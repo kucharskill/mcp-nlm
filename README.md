@@ -26,6 +26,9 @@ your client's MCP configuration:
 }
 ```
 
+> [!TIP]
+> To limit the impact of duplicate and orphaned MCP processes in applications such as Codex, Claude Code, etc., we recommend running this server through [mcpLazyProxy](https://github.com/kucharskill/mcpLazyProxy).
+
 Check the proxy version:
 
 ```sh
