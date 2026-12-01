@@ -1,182 +1,169 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
+import { mkdir, mkdtemp, writeFile, readFile, readdir, rm } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { StdioProxy } from '../proxy.js';
-
-const fixture = `
-import { createInterface } from 'node:readline';
-const send = m => process.stdout.write(JSON.stringify(m) + '\\n');
-let ready = false;
-let refreshCount = 0;
-let operationCount = 0;
-createInterface({input: process.stdin}).on('line', line => {
- const m = JSON.parse(line);
- if(m.method === 'notifications/initialized') { ready = true; return; }
- if(m.method === 'initialize') { send({jsonrpc:'2.0', id:m.id, result:{protocolVersion:m.params.protocolVersion, capabilities:{tools:{}}, serverInfo:{name:'fixture',version:'1'}}}); return; }
- if(m.method === 'crash') { process.exit(7); }
- if(m.method === 'tools/call' && m.params.name === 'refresh_auth') {
-   refreshCount++;
-   const profile = m.params.arguments?.profile;
-   if(profile === 'timeout') return;
-   if(profile === 'late') { setTimeout(() => send({jsonrpc:'2.0',id:m.id,result:{structuredContent:{status:'success'}}}),200); return; }
-   if(profile === 'crash') process.exit(7);
-   setTimeout(() => send({jsonrpc:'2.0',id:m.id,result:{content:[],structuredContent:{status:profile === 'fail' ? 'error' : 'success'}}}),30);
-   return;
- }
- if(m.method === 'tools/call' && ['expired','ordinary-error','success-with-auth-text'].includes(m.params.name)) {
-   operationCount++;
-   const name = m.params.name;
-   send({jsonrpc:'2.0',id:m.id,result:{content:[{type:'text',text:name === 'ordinary-error' ? 'Invalid notebook id' : 'Authentication expired. Run nlm login'}],isError:name !== 'success-with-auth-text',_meta:{operationCount,refreshCount}}});
-   return;
- }
- if(!m.method) { send({jsonrpc:'2.0',method:'notifications/fixture',params:m}); return; }
- if(m.method === 'server-request') { send({jsonrpc:'2.0',id:'server-1',method:'sampling/createMessage',params:{sample:true}}); }
- const reply = () => send({jsonrpc:'2.0',id:m.id,result:{ready,pid:process.pid,method:m.method,params:m.params}});
- if(m.method === 'slow') setTimeout(reply, 180); else reply();
-});
-`;
-
-async function waitFor(predicate, timeout = 5000) {
-  const start = Date.now();
-  while (!predicate()) {
-    if (Date.now() - start > timeout) throw new Error('Timed out');
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
+import { nativeTools } from '../native-cli.js';
+import { fixture } from '../fixtures/auth-backend.mjs';
+const pause = ms => new Promise(resolveWait => setTimeout(resolveWait, ms));
+async function until(predicate) {
+  const end = Date.now() + 5000;
+  while (!(await predicate())) { if (Date.now() > end) throw Error('Test timed out'); await pause(10); }
 }
-
-function setup(t, options = {}) {
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const messages = [];
-  let buffer = '';
-  output.on('data', chunk => {
-    buffer += chunk;
-    let n;
-    while ((n = buffer.indexOf('\n')) >= 0) {
-      messages.push(JSON.parse(buffer.slice(0, n))); buffer = buffer.slice(n + 1);
-    }
+async function setup(t, auth = false) {
+  await mkdir('.tmp/tests', { recursive: true });
+  const dir = await mkdtemp(resolve('.tmp/tests/adapter-'));
+  const log = join(dir, 'events.jsonl'); const state = join(dir, 'state.json');
+  await writeFile(log, ''); await writeFile(state, '{"version":"1"}');
+  const env = { ...process.env, FIXTURE_LOG: log, FIXTURE_STATE: state, NOTEBOOKLM_MCP_CLI_PATH: join(dir, 'data'), NATIVE_PID_FILE: join(dir, 'native.pid') };
+  const input = new PassThrough(), output = new PassThrough();
+  const messages = []; let buffered = '';
+  output.on('data', data => {
+    buffered += data;
+    for (let i; (i = buffered.indexOf('\n')) >= 0;) { messages.push(JSON.parse(buffered.slice(0, i))); buffered = buffered.slice(i + 1); }
   });
-  const proxy = new StdioProxy({ command: process.execPath, args: ['--input-type=module', '-e', fixture], discoveryMs: 80, idleMs: 400, cache: false, ...options });
+  const proxy = new StdioProxy({ command: process.execPath, args: auth ? ['--input-type=module', '-e', fixture] : [resolve('fixtures/backend.mjs')],
+    nativeArgs: [resolve('fixtures/native-cli.mjs')], cwd: dir, env });
   proxy.connect(input, output);
-  t.after(() => proxy.close());
+  t.after(async () => { await proxy.close(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  let sequence = 0;
   const send = m => input.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
-  const call = async (id, method, params = {}) => {
-    send({ id, method, params });
-    await waitFor(() => messages.some(m => m.id === id && !m.method));
+  const request = async (method, params = {}) => {
+    const id = ++sequence; send({ id, method, params });
+    await until(() => messages.some(m => m.id === id && !m.method));
     return messages.find(m => m.id === id && !m.method);
   };
-  const initialize = async () => {
-    await call(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
-    send({ method: 'notifications/initialized' });
-  };
-  return { proxy, messages, send, call, initialize, input };
+  const events = async () => (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+  return { proxy, request, send, messages, input, dir, env, events };
 }
+const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} };
 
-test('discovery stops upstream; next call replays handshake and preserves arguments', async t => {
-  const s = setup(t);
-  await s.initialize();
-  const first = await s.call(2, 'tools/list');
-  await waitFor(() => !s.proxy.child);
-  const params = { name: 'upstream-tool', arguments: { nested: [1, 'ą', { flag: true }] }, _meta: { progressToken: 'p' } };
-  const second = await s.call('call-3', 'tools/call', params);
-  assert.equal(second.result.ready, true);
-  assert.notEqual(second.result.pid, first.result.pid);
-  assert.deepEqual(second.result.params, params);
-  assert.equal(s.messages.filter(m => m.result?.serverInfo).length, 1);
+test('legacy ping is local and modern ping is rejected without a backend', async t => {
+  const s = await setup(t);
+  assert.deepEqual((await s.request('ping')).result, {});
+  assert.equal((await s.request('ping', { _meta: meta })).error.code, -32601);
+  assert.equal(s.proxy.child, undefined); assert.deepEqual(await s.events(), []);
 });
 
-test('latest request selects delay and pending work cannot expire', async t => {
-  const s = setup(t);
-  await s.initialize();
-  await s.call(2, 'tools/call');
-  await new Promise(resolve => setTimeout(resolve, 120));
-  assert.ok(s.proxy.child);
-  await s.call(3, 'tools/list');
-  const response = await s.call(4, 'slow');
-  assert.ok(response.result);
-  assert.ok(s.proxy.child);
-  await s.call(5, 'tools/list');
-  await waitFor(() => !s.proxy.child);
+test('discovery has no cache or idle shutdown and retains all upstream fields and schemas', async t => {
+  const s = await setup(t);
+  await s.request('server/discover', { _meta: meta });
+  const first = await s.request('tools/list', { _meta: meta });
+  await pause(150);
+  const second = await s.request('tools/list', { _meta: meta });
+  assert.deepEqual(second.result, first.result);
+  assert.equal((await s.events()).filter(e => e.method === 'tools/list').length, 2);
+  assert.ok(s.proxy.child); assert.equal((await s.events()).filter(e => e.method === 'spawn').length, 1);
+  assert.equal(first.result.ttlMs, 0); assert.equal(first.result.cacheScope, 'private');
+  assert.deepEqual(first.result.futureField, { keep: ['all', 'fields'] });
+  assert.equal(first.result.tools[0].inputSchema.properties.sessionId.type, 'string');
+  assert.deepEqual(first.result.tools.slice(-2), nativeTools);
+  assert.equal((await readdir(s.dir)).some(name => /cache|discovery|env-startup/.test(name)), false);
 });
 
-test('server requests and client responses pass through', async t => {
-  const s = setup(t);
-  await s.initialize();
-  await s.call(2, 'server-request');
-  const request = s.messages.find(m => m.id === 'server-1');
-  assert.equal(request.method, 'sampling/createMessage');
-  s.send({ id: 'server-1', result: { accepted: true } });
-  await waitFor(() => s.messages.some(m => m.method === 'notifications/fixture'));
-  assert.deepEqual(s.messages.find(m => m.method === 'notifications/fixture').params.result, { accepted: true });
+test('tool additions occur on the first page only; upstream operation passes through', async t => {
+  const s = await setup(t);
+  const page = await s.request('tools/list', { cursor: 'next', _meta: meta });
+  assert.equal(page.result.tools.length, 1); assert.equal(page.result.nextCursor, 'opaque-session-cursor');
+  const operation = await s.request('tools/call', { name: 'read', arguments: { value: 'untouched' }, _meta: meta });
+  assert.equal(operation.result.structuredContent.params.arguments.value, 'untouched');
 });
 
-test('crash fails outstanding call and next call starts a fresh upstream', async t => {
-  const s = setup(t);
-  await s.initialize();
-  const failure = await s.call(2, 'crash');
-  assert.equal(failure.error.code, -32603);
-  const recovered = await s.call(3, 'tools/list');
-  assert.equal(recovered.result.ready, true);
+test('native CLI preserves argv, cwd, shared data path, output and exit code without starting MCP backend', async t => {
+  const s = await setup(t); await mkdir(join(s.dir, 'other'));
+  const result = await s.request('tools/call', { name: 'nlm_native_cli', arguments: { args: ['--fail', 'a b', '$(not-a-shell)', '--profile=work'], cwd: 'other' }, _meta: meta });
+  assert.equal(result.result.resultType, 'complete'); assert.equal(result.result.isError, true);
+  const payload = result.result.structuredContent; const output = JSON.parse(payload.stdout);
+  assert.deepEqual(output.args, ['--fail', 'a b', '$(not-a-shell)', '--profile=work']);
+  assert.equal(output.cwd, join(s.dir, 'other')); assert.equal(output.data, s.env.NOTEBOOKLM_MCP_CLI_PATH);
+  assert.equal(payload.exit_code, 7); assert.equal(payload.stderr.trim(), 'fixture-stderr');
+  assert.equal(s.proxy.child, undefined);
 });
 
-test('closing client input stops upstream', async t => {
-  const s = setup(t);
-  await s.initialize();
-  s.input.end();
-  await waitFor(() => s.proxy.closed && !s.proxy.child);
+test('login and login check use upstream CLI and the same profile directory', async t => {
+  const s = await setup(t);
+  const login = (await s.request('tools/call', { name: 'nlm_login', arguments: { profile: 'work profile' } })).result.structuredContent;
+  assert.deepEqual(JSON.parse(login.stdout).args, ['login', '--storage', 'file', '--profile', 'work profile']);
+  assert.ok(login.next_step.includes('refresh_auth'));
+  const check = (await s.request('tools/call', { name: 'nlm_login', arguments: { check: true } })).result.structuredContent;
+  assert.deepEqual(JSON.parse(check.stdout).args, ['login', '--storage', 'file', '--check']);
+  const help = (await s.request('tools/call', { name: 'nlm_native_cli' })).result.structuredContent;
+  assert.deepEqual(JSON.parse(help.stdout).args, ['--help']);
+  assert.deepEqual(await s.events(), []);
 });
 
-test('auth recovery shares one refresh, preserves original errors, and never retries operations', async t => {
-  const s = setup(t);
-  await s.initialize();
-  const [first, second] = await Promise.all([
-    s.call(2, 'tools/call', { name: 'expired', arguments: {} }),
-    s.call(3, 'tools/call', { name: 'expired', arguments: {} }),
-  ]);
-  assert.equal(first.result.isError, true);
-  assert.equal(first.result.content[0].text, 'Authentication expired. Run nlm login');
-  assert.match(first.result.content[1].text, /refreshed successfully/);
-  assert.match(second.result.content[1].text, /not retried/);
-  const probe = await s.call(4, 'tools/call', { name: 'ordinary-error', arguments: {} });
-  assert.deepEqual(probe.result._meta, { operationCount: 3, refreshCount: 1 });
-});
-
-test('ordinary errors and successful content mentioning auth pass through unchanged', async t => {
-  const s = setup(t);
-  await s.initialize();
-  for (const [id, name] of [[2, 'ordinary-error'], [3, 'success-with-auth-text']]) {
-    const response = await s.call(id, 'tools/call', { name, arguments: {} });
-    assert.equal(response.result.content.length, 1);
-    assert.equal(response.result._meta.refreshCount, 0);
+test('invalid local inputs return tool errors without launching processes', async t => {
+  const s = await setup(t);
+  for (const [name, args] of [['nlm_login', { profile: 42 }], ['nlm_login', { check: 'yes' }], ['nlm_native_cli', { args: 'not an array' }], ['nlm_native_cli', { cwd: '' }], ['nlm_native_cli', { shell: true }]]) {
+    const response = await s.request('tools/call', { name, arguments: args }); assert.equal(response.result.isError, true);
   }
+  assert.equal(s.proxy.localCalls.size, 0); assert.deepEqual(await s.events(), []);
 });
 
-test('explicit refresh is not intercepted; failed recovery passes profile and returns guidance', async t => {
-  const s = setup(t);
-  await s.initialize();
-  const explicit = await s.call(2, 'tools/call', { name: 'refresh_auth', arguments: { profile: 'fail' } });
-  assert.equal(explicit.result.structuredContent.status, 'error');
-  assert.equal(explicit.result.content.length, 0);
-  const failure = await s.call(3, 'tools/call', { name: 'expired', arguments: { profile: 'fail' } });
-  assert.match(failure.result.content[1].text, /failed or timed out/);
+test('native output is bounded while both streams are drained', async t => {
+  const s = await setup(t);
+  const result = (await s.request('tools/call', { name: 'nlm_native_cli', arguments: { args: ['--large'] } })).result.structuredContent;
+  assert.equal(result.stdout.length, 1024 * 1024); assert.equal(result.stderr.length, 1024 * 1024);
+  assert.equal(result.stdout_truncated, true); assert.equal(result.stderr_truncated, true); assert.equal(result.exit_code, 0);
 });
 
-test('recovery timeout and process crash both release original request', async t => {
-  const s = setup(t, { startupMs: 100 });
-  await s.initialize();
-  const timeout = await s.call(2, 'tools/call', { name: 'expired', arguments: { profile: 'timeout' } });
-  assert.match(timeout.result.content[1].text, /timed out/);
-  const crash = await s.call(3, 'tools/call', { name: 'expired', arguments: { profile: 'crash' } });
-  assert.equal(crash.error.code, -32603);
-  await new Promise(resolve => setTimeout(resolve, 30));
-  assert.equal(s.messages.filter(m => m.id === 3).length, 1);
+for (const mode of ['cancel', 'disconnect']) test(`${mode} terminates a running native CLI without a late result`, async t => {
+  const s = await setup(t);
+  s.send({ id: 100, method: 'tools/call', params: { name: 'nlm_native_cli', arguments: { args: ['--wait'] } } });
+  let pid; await until(async () => { try { pid = Number(await readFile(s.env.NATIVE_PID_FILE, 'utf8')); return !!pid; } catch { return false; } });
+  if (mode === 'cancel') s.send({ method: 'notifications/cancelled', params: { requestId: 100 } });
+  else s.input.end();
+  await until(() => !s.proxy.localCalls.size);
+  assert.throws(() => process.kill(pid, 0));
+  assert.equal(s.messages.some(m => m.id === 100), false);
+  if (mode === 'cancel') assert.deepEqual((await s.request('ping')).result, {});
 });
 
-test('late internal refresh responses never leak to client', async t => {
-  const s = setup(t, { startupMs: 50 });
-  await s.initialize();
-  await s.call(2, 'tools/call', { name: 'expired', arguments: { profile: 'late' } });
-  await new Promise(resolve => setTimeout(resolve, 250));
-  assert.equal(s.messages.some(m => typeof m.id === 'string' && m.id.startsWith('proxy-refresh-')), false);
-  assert.equal(s.messages.filter(m => m.id === 2).length, 1);
+test('auth recovery shares a refresh, preserves errors and never retries operations', async t => {
+  const s = await setup(t, true);
+  const [a, b] = await Promise.all([s.request('tools/call', { name: 'expired', arguments: { profile: 'same' } }), s.request('tools/call', { name: 'expired', arguments: { profile: 'same' } })]);
+  assert.equal(a.result.isError, true); assert.ok(a.result.content.at(-1).text.includes('not retried'));
+  assert.ok(b.result.content.at(-1).text.includes('refreshed successfully'));
+  const state = (await s.request('stats')).result;
+  assert.deepEqual(state, { refreshCount: 1, operationCount: 2 });
+});
+
+test('legacy initialization, client/server requests and upstream notifications pass through', async t => {
+  const s = await setup(t, true);
+  const init = await s.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  assert.equal(init.result.protocolVersion, '2025-11-25');
+  s.send({ method: 'notifications/initialized' });
+  const result = await s.request('server-request', { value: 1 }); assert.equal(result.result.ready, true);
+  assert.ok(s.messages.some(m => m.id === 'server-1' && m.method === 'sampling/createMessage'));
+  s.send({ id: 'server-1', result: { sampled: true } });
+  await until(() => s.messages.some(m => m.method === 'notifications/fixture'));
+});
+
+test('backend crash fails outstanding work and closes adapter instead of replaying operations', async t => {
+  const s = await setup(t, true);
+  const result = await s.request('crash'); assert.equal(result.error.code, -32603);
+  assert.equal(s.proxy.closed, true); assert.equal(s.proxy.child, null);
+});
+
+
+test('ordinary errors, successful auth text, and explicit refresh remain transparent', async t => {
+  const s = await setup(t, true);
+  for (const name of ['ordinary-error', 'success-with-auth-text']) {
+    const result = (await s.request('tools/call', { name })).result;
+    assert.equal(result.content.length, 1);
+  }
+  assert.equal((await s.request('stats')).result.refreshCount, 0);
+  const refresh = (await s.request('tools/call', { name: 'refresh_auth', arguments: { profile: 'fail' } })).result;
+  assert.equal(refresh.structuredContent.status, 'error');
+  assert.equal((await s.request('stats')).result.refreshCount, 1);
+});
+
+test('failed auth refresh retains original failure and suggests login without replay', async t => {
+  const s = await setup(t, true);
+  const result = (await s.request('tools/call', { name: 'expired', arguments: { profile: 'fail' } })).result;
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0].text, 'Authentication expired. Run nlm login');
+  assert.ok(result.content[1].text.includes('nlm_login'));
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 1, operationCount: 1 });
 });

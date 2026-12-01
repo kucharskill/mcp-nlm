@@ -15,7 +15,7 @@ const directory = await mkdtemp(join(base, 'packed-'));
 const children = [];
 try {
   await mkdir(join(directory, 'package'));
-  const allowed = new Set(['LICENSE', 'README.md', 'cli.js', 'proxy.js', 'discovery-cache.js', 'startup-env.js', 'package.json']);
+  const allowed = new Set(['LICENSE', 'README.md', 'cli.js', 'proxy.js', 'native-cli.js', 'package.json']);
   for (let offset = 0; offset + 512 <= tar.length && tar[offset];) {
     const header = tar.subarray(offset, offset + 512);
     const field = (start, length) => header.subarray(start, start + length).toString().replace(/\0.*$/s, '');
@@ -37,7 +37,7 @@ try {
   const statePath = join(directory, 'state.json');
   const logPath = join(directory, 'events.jsonl');
   await writeFile(statePath, '{"version":"1"}'); await writeFile(logPath, '');
-  const config = { module: join(directory, 'package/proxy.js'), backend: join(root, 'fixtures/backend.mjs'), cwd: directory, directory: join(directory, 'discovery') };
+  const config = { module: join(directory, 'package/proxy.js'), backend: join(root, 'fixtures/backend.mjs'), cwd: directory, nativeArgs: [join(root, 'fixtures/native-cli.mjs')] };
   for (let replica = 0; replica < 2; replica++) {
     const child = spawn(process.execPath, [join(root, 'fixtures/proxy.mjs'), JSON.stringify(config)], {
       cwd: directory, env: { ...process.env, FIXTURE_STATE: statePath, FIXTURE_LOG: logPath, CODEX_TOOL_CALL_ID: String(replica) }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
@@ -62,14 +62,18 @@ try {
     assert.deepEqual((await call('ping')).result, {});
     assert.ok((await call('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'packed-smoke', version: '1' } })).result.capabilities.tools);
     send({ method: 'notifications/initialized' });
-    assert.equal((await call('tools/list')).result.tools[0].name, 'fixture');
+    const catalog = (await call('tools/list')).result.tools;
+    assert.equal(catalog[0].name, 'fixture');
+    assert.deepEqual(catalog.slice(-2).map(tool => tool.name), ['nlm_login', 'nlm_native_cli']);
+    const help = (await call('tools/call', { name: 'nlm_native_cli' })).result.structuredContent;
+    assert.deepEqual(JSON.parse(help.stdout).args, ['--help']);
     const events = (await readFile(logPath, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-    assert.equal(events.filter(event => event.method === 'spawn').length, 1, 'Warm discovery should not start a backend in replica two');
+    assert.equal(events.filter(event => event.method === 'spawn').length, replica + 1, 'Each direct adapter delegates its own discovery');
     if (replica) assert.equal((await call('tools/call', { name: 'read', arguments: { value: 'fixture' } })).result.structuredContent.params.arguments.value, 'fixture');
     child.stdin.end();
     assert.equal(await exited, 0);
   }
-  console.log('Packed CLI, local ping, cold/warm discovery in two processes, and fixture operation passed.');
+  console.log('Packed CLI, local ping, direct discovery in two processes, and fixture operation passed.');
 } finally {
   for (const child of children) if (child.exitCode === null) child.kill();
   assert.equal(dirname(directory), base);

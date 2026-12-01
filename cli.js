@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { StdioProxy } from './proxy.js';
-import { appendStartupEnv } from './startup-env.js';
 
 const args = process.argv.slice(2);
 if (args.length) {
@@ -22,7 +21,6 @@ if (args.length) {
 }
 
 const cwd = join(tmpdir(), 'uvx', 'nlm');
-await appendStartupEnv(join(cwd, 'discovery'));
 const data = process.env.NOTEBOOKLM_MCP_CLI_PATH || join(cwd, 'data');
 await mkdir(data, { recursive: true });
 const proxy = new StdioProxy({
@@ -30,10 +28,8 @@ const proxy = new StdioProxy({
   args: ['--from', 'notebooklm-mcp-cli@latest', 'notebooklm-mcp'],
   cwd,
   env: { ...process.env, NOTEBOOKLM_MCP_CLI_PATH: data },
-  cache: {
-    ttlMs: process.env.MCP_NLM_CACHE_TTL_MS === undefined ? 600_000 : Number(process.env.MCP_NLM_CACHE_TTL_MS),
-    excludeEnv: (process.env.MCP_NLM_CACHE_EXCLUDE_ENV || '').split(',').map(name => name.trim()).filter(Boolean),
-  },
+  nativeArgs: ['--from', 'notebooklm-mcp-cli@latest', 'nlm'],
+  onExit: code => { process.exitCode = code; process.stdin.destroy(); },
 });
 proxy.connect(process.stdin, process.stdout);
 for (const signal of ['SIGINT', 'SIGTERM']) {

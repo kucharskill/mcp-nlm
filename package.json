@@ -18,8 +18,7 @@
   "files": [
     "cli.js",
     "proxy.js",
-    "discovery-cache.js",
-    "startup-env.js",
+    "native-cli.js",
     "README.md",
     "LICENSE"
   ],
@@ -28,7 +27,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check cli.js && node --check proxy.js && node --check discovery-cache.js && node --check startup-env.js && node --test",
+    "check": "node --check cli.js && node --check proxy.js && node --check native-cli.js && node --test",
     "release:prepare": "npm run check && node scripts/prepare-release.mjs",
     "release:publish": "node scripts/publish-release.mjs",
     "release:queue": "node scripts/release-queue.mjs"

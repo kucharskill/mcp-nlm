@@ -16,7 +16,7 @@ const events = join(directory, 'events.jsonl');
 const responses = join(directory, 'responses.jsonl');
 const state = join(directory, 'state.json');
 await writeFile(events, ''); await writeFile(responses, ''); await writeFile(state, '{"version":"1"}');
-const config = { backend: join(root, 'fixtures/backend.mjs'), cwd: directory, directory: join(directory, 'discovery'), responses };
+const config = { backend: join(root, 'fixtures/backend.mjs'), cwd: directory, nativeArgs: [join(root, 'fixtures/native-cli.mjs')], responses };
 await writeFile(join(home, 'config.toml'), '[features]\nmcp_2026_07_28 = true\n[mcp_servers.fixture]\ncommand = ' + JSON.stringify(process.execPath)
   + '\nargs = ' + JSON.stringify([join(root, 'fixtures/sdk-proxy.mjs'), JSON.stringify(config)])
   + '\nstartup_timeout_sec = 10\nenv = { CODEX_MCP_PROTOCOL_VERSION = "2026-07-28", FIXTURE_LOG = ' + JSON.stringify(events) + ', FIXTURE_STATE = ' + JSON.stringify(state) + ' }\n');
@@ -46,20 +46,21 @@ try {
     const inventory = await call('mcpServerStatus/list', { serverName: 'fixture', threadId: started.thread.id });
     const server = inventory.data.find(item => item.name === 'fixture');
     assert.equal(server.toolsError, null); assert.equal(server.runtimeStatus, 'connected');
-    assert.ok(Object.keys(server.tools).length > 0);
+    assert.ok(Object.values(server.tools).some(tool => tool.name === 'nlm_login'));
+    assert.ok(Object.values(server.tools).some(tool => tool.name === 'nlm_native_cli'));
     child.stdin.end();
     const timer = setTimeout(() => child.kill(), 3000);
     await exited; clearTimeout(timer);
     const publicResults = (await readFile(responses, 'utf8')).trim().split('\n').map(JSON.parse);
     results.push(publicResults); await writeFile(responses, '');
     const backendEvents = (await readFile(events, 'utf8')).trim().split('\n').map(JSON.parse);
-    assert.equal(backendEvents.filter(e => e.method === 'spawn').length, 1, 'Warm replica must not start upstream');
+    assert.equal(backendEvents.filter(e => e.method === 'spawn').length, replica + 1, 'Each direct adapter starts its own backend');
     assert.equal(backendEvents.some(e => e.method === 'initialize'), false, 'Modern discovery must not use legacy initialize');
   }
   const byShape = results => results.map(r => JSON.stringify(r)).sort();
   assert.deepEqual(byShape(results[1]), byShape(results[0]));
   assert.ok(results[0].every(r => r.ttlMs === 0 && r.cacheScope === 'private' && r.futureField.keep.length === 2));
-  console.log('Codex RMCP: cold/warm discovery connected; public results identical; ttlMs:0 retained; one backend across two replicas.');
+  console.log('Codex RMCP: two direct clients connected; public results identical; ttlMs:0 retained; lifecycle belongs to the outer proxy.');
 } finally {
   for (const child of children) if (child.exitCode === null) child.kill();
   assert.equal(dirname(directory), base);

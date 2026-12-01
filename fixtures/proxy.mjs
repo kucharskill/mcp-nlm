@@ -8,8 +8,7 @@ const proxy = new Proxy({
   args: [options.backend, ...(options.extraArgs || [])],
   cwd: options.cwd,
   env: process.env,
-  discoveryMs: options.discoveryMs || 300,
-  idleMs: options.idleMs || 600,
-  cache: { directory: options.directory, ttlMs: options.ttlMs ?? 600_000, excludeEnv: options.excludeEnv || [] },
+  nativeArgs: options.nativeArgs,
+  onExit: code => { process.exitCode = code; process.stdin.destroy(); },
 });
 proxy.connect(process.stdin, process.stdout);
