@@ -32,7 +32,11 @@ export function killTree(child) {
   }
 }
 
-export async function runNative({ command, args, cwd, env, name, input = {}, signal }) {
+export function cliResult(payload) {
+  return { content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload, ...(payload.exit_code !== 0 ? { isError: true } : {}) };
+}
+
+export function nativeArguments(name, input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Expected an arguments object');
   const allowed = name === 'nlm_login' ? ['profile', 'check'] : ['args', 'cwd'];
   if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error('Unknown argument');
@@ -47,6 +51,11 @@ export async function runNative({ command, args, cwd, env, name, input = {}, sig
     if (input.cwd !== undefined && (typeof input.cwd !== 'string' || !input.cwd.length)) throw new Error('cwd must be a nonempty string');
     if (!argv.length) argv = ['--help'];
   }
+  return argv;
+}
+
+export async function runNative({ command, args, cwd, env, name, input = {}, signal }) {
+  const argv = nativeArguments(name, input);
   signal.throwIfAborted();
   const child = spawn(command, [...args, ...argv], {
     cwd: resolve(cwd, input.cwd ?? '.'), env, shell: false, windowsHide: true,
@@ -68,6 +77,6 @@ export async function runNative({ command, args, cwd, env, name, input = {}, sig
     signal.throwIfAborted();
     const payload = { ...output, ...status };
     if (name === 'nlm_login' && !input.check && status.exit_code === 0) payload.next_step = 'Call refresh_auth to reload credentials if the MCP backend was already running.';
-    return { content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload, ...(status.exit_code !== 0 ? { isError: true } : {}) };
+    return cliResult(payload);
   } finally { signal.removeEventListener('abort', stop); }
 }

@@ -19,6 +19,7 @@
     "cli.js",
     "proxy.js",
     "native-cli.js",
+    "login.js",
     "README.md",
     "LICENSE"
   ],
@@ -27,12 +28,15 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check cli.js && node --check proxy.js && node --check native-cli.js && node --test",
+    "check": "node --check cli.js && node --check proxy.js && node --check native-cli.js && node --check login.js && node --test",
     "release:prepare": "npm run check && node scripts/prepare-release.mjs",
     "release:publish": "node scripts/publish-release.mjs",
     "release:queue": "node scripts/release-queue.mjs"
   },
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "proper-lockfile": "^4.1.2"
   }
 }

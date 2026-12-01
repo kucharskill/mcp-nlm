@@ -65,9 +65,18 @@ uvx --from notebooklm-mcp-cli@latest nlm login --storage file
 ```
 
 When an upstream tool returns an explicit authentication error, the adapter tries
-`refresh_auth` once and appends the outcome to the original result. It never retries
-the original operation or silently starts interactive login. If refresh fails,
-use `nlm_login`.
+`refresh_auth` once. If that refresh, or a client-initiated `refresh_auth`, confirms
+expired credentials, the adapter runs `nlm_login` and then reloads credentials once.
+The managed browser may open and require user interaction. The MCP request stays
+open while recovery runs; the original business operation is never retried.
+
+Concurrent adapters sharing a data directory serialize browser login and reuse
+completion for the same profile when their requests overlap. A failed login is
+also shared with those callers. Cancellation stops an unneeded owned login;
+canceling a waiting process leaves the owner's attempt running. Coordination keeps
+only a completion timestamp and exit code under `.mcp-login` in the data directory,
+without command output or credentials. Transport errors and unrelated failures do
+not trigger interactive login.
 
 NotebookLM access uses an unofficial upstream integration and your Google account.
 Google controls account features, quotas and subscription charges. The proxy adds

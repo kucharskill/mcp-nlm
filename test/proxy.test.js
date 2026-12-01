@@ -11,12 +11,12 @@ async function until(predicate) {
   const end = Date.now() + 5000;
   while (!(await predicate())) { if (Date.now() > end) throw Error('Test timed out'); await pause(10); }
 }
-async function setup(t, auth = false) {
+async function setup(t, auth = false, extraEnv = {}) {
   await mkdir('.tmp/tests', { recursive: true });
   const dir = await mkdtemp(resolve('.tmp/tests/adapter-'));
   const log = join(dir, 'events.jsonl'); const state = join(dir, 'state.json');
   await writeFile(log, ''); await writeFile(state, '{"version":"1"}');
-  const env = { ...process.env, FIXTURE_LOG: log, FIXTURE_STATE: state, NOTEBOOKLM_MCP_CLI_PATH: join(dir, 'data'), NATIVE_PID_FILE: join(dir, 'native.pid') };
+  const env = { ...process.env, FIXTURE_LOG: log, FIXTURE_STATE: state, NOTEBOOKLM_MCP_CLI_PATH: join(dir, 'data'), NATIVE_PID_FILE: join(dir, 'native.pid'), ...extraEnv };
   const input = new PassThrough(), output = new PassThrough();
   const messages = []; let buffered = '';
   output.on('data', data => {
@@ -164,6 +164,75 @@ test('failed auth refresh retains original failure and suggests login without re
   const result = (await s.request('tools/call', { name: 'expired', arguments: { profile: 'fail' } })).result;
   assert.equal(result.isError, true);
   assert.equal(result.content[0].text, 'Authentication expired. Run nlm login');
-  assert.ok(result.content[1].text.includes('nlm_login'));
+  assert.ok(result.content[1].text.includes('recovery failed'));
   assert.deepEqual((await s.request('stats')).result, { refreshCount: 1, operationCount: 1 });
+});
+
+
+for (const name of ['refresh_auth', 'expired']) test(`failed ${name} performs one login and reload without repeating business work`, async t => {
+  const s = await setup(t, true);
+  s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl');
+  s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state');
+  await writeFile(s.proxy.env.LOGIN_LOG, '');
+  const response = await s.request('tools/call', { name, arguments: { profile: 'recover' } });
+  assert.ok(response.result.content.at(-1).text.includes('after shared nlm_login'));
+  if (name === 'refresh_auth') assert.equal(response.result.structuredContent.status, 'success');
+  else assert.equal(response.result.isError, true);
+  assert.equal((await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim().split('\n').length, 1);
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 2, operationCount: name === 'expired' ? 1 : 0 });
+});
+
+test('generic failures and JSON-RPC errors never start interactive login', async t => {
+  const s = await setup(t, true);
+  for (const profile of ['generic', 'rpc-error']) {
+    const result = await s.request('tools/call', { name: 'refresh_auth', arguments: { profile } });
+    assert.ok(profile === 'generic' ? result.result.structuredContent.status === 'error' : result.error);
+  }
+  assert.equal((await readdir(s.dir)).includes('data'), false);
+});
+
+test('failed login does not cause a second refresh or business-operation retry', async t => {
+  const s = await setup(t, true);
+  s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state'); s.proxy.env.LOGIN_FAIL = '1';
+  await writeFile(s.proxy.env.LOGIN_LOG, '');
+  const response = await s.request('tools/call', { name: 'expired', arguments: { profile: 'recover' } });
+  assert.equal(response.result.isError, true); assert.ok(response.result.content.at(-1).text.includes('one shared nlm_login'));
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 1, operationCount: 1 });
+});
+
+
+test('canceling one subscriber does not stop recovery needed by another', async t => {
+  const s = await setup(t, true);
+  s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state');
+  await writeFile(s.proxy.env.LOGIN_LOG, '');
+  for (const id of [200, 201]) s.send({ id, method: 'tools/call', params: { name: 'expired', arguments: { profile: 'recover' } } });
+  await until(async () => !!(await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim());
+  s.send({ method: 'notifications/cancelled', params: { requestId: 200 } });
+  await until(() => s.messages.some(m => m.id === 201));
+  assert.equal(s.messages.some(m => m.id === 200), false);
+  assert.ok(s.messages.find(m => m.id === 201).result.content.at(-1).text.includes('refreshed successfully'));
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 2, operationCount: 2 });
+});
+
+test('disconnect stops an owned fallback login and releases its lock', async t => {
+  const s = await setup(t, true);
+  s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state'); s.proxy.env.LOGIN_WAIT_MS = '10000';
+  await writeFile(s.proxy.env.LOGIN_LOG, '');
+  s.send({ id: 200, method: 'tools/call', params: { name: 'refresh_auth', arguments: { profile: 'recover' } } });
+  let pid; await until(async () => { const lines = (await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim(); if (lines) pid = JSON.parse(lines).pid; return !!pid; });
+  await s.proxy.close();
+  assert.throws(() => process.kill(pid, 0));
+  assert.equal(s.messages.some(m => m.id === 200), false);
+  assert.equal((await readdir(s.proxy.env.NOTEBOOKLM_MCP_CLI_PATH)).includes('.mcp-login.lock'), false);
+});
+
+
+test('a rejected post-login refresh ends recovery without a login loop', async t => {
+  const s = await setup(t, true);
+  s.proxy.env.LOGIN_LOG = join(s.dir, 'logins.jsonl'); s.proxy.env.AUTH_STATE_FILE = join(s.dir, 'auth-state');
+  await writeFile(s.proxy.env.LOGIN_LOG, '');
+  const response = await s.request('tools/call', { name: 'refresh_auth', arguments: { profile: 'recover-broken' } });
+  assert.equal(response.result.structuredContent.status, 'expired');
+  assert.equal((await readFile(s.proxy.env.LOGIN_LOG, 'utf8')).trim().split('\n').length, 1);
+  assert.deepEqual((await s.request('stats')).result, { refreshCount: 2, operationCount: 0 });
 });

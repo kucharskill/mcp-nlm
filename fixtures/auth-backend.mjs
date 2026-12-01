@@ -1,5 +1,6 @@
 export const fixture = `
 import { createInterface } from 'node:readline';
+import { readFileSync } from 'node:fs';
 const send = m => process.stdout.write(JSON.stringify(m) + '\\n');
 let ready = false;
 let refreshCount = 0;
@@ -13,6 +14,13 @@ createInterface({input: process.stdin}).on('line', line => {
  if(m.method === 'tools/call' && m.params.name === 'refresh_auth') {
    refreshCount++;
    const profile = m.params.arguments?.profile;
+   if (profile === 'recover' || profile === 'recover-broken' || profile === 'generic' || profile === 'rpc-error') {
+     if (profile === 'rpc-error') { send({jsonrpc:'2.0',id:m.id,error:{code:-32603,message:'Transport unavailable'}}); return; }
+     let valid = false; try { valid = readFileSync(process.env.AUTH_STATE_FILE,'utf8') === 'valid'; } catch {}
+     if (profile === 'recover-broken') valid = false;
+     setTimeout(() => send({jsonrpc:'2.0',id:m.id,result:profile === 'generic' ? {structuredContent:{status:'error',error:'Network unavailable'}} : valid ? {structuredContent:{status:'success'},content:[]} : {structuredContent:{status:'expired',headless_error:'NotebookLM rejected the credentials extracted from the saved browser profile'},content:[]}}),30);
+     return;
+   }
    if(profile === 'timeout') return;
    if(profile === 'late') { setTimeout(() => send({jsonrpc:'2.0',id:m.id,result:{structuredContent:{status:'success'}}}),200); return; }
    if(profile === 'crash') process.exit(7);
