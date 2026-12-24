@@ -12,8 +12,12 @@ legacy pings locally and keeps no discovery cache or command/environment logs.
 
 ## Connect an MCP client
 
-Install Node.js 22 or newer and make `uvx` available on PATH. Add this server to
-your client's MCP configuration:
+Install Node.js 22 or newer. On Windows x64 with Node.js x64 22.18 or newer,
+the adapter downloads and manages uv automatically through `uv-runtime`.
+It selects Astral's latest stable uv release and checks for updates at most once
+per 24 hours, reusing verified cached files when offline. No separate uv installation
+is needed. Other platforms and older supported Node.js versions require `uvx` on
+PATH. Add this server to your client's MCP configuration:
 
 ```json
 {
@@ -59,8 +63,8 @@ per stream while the remaining output is drained.
 
 The default data directory is `<OS temp>/uvx/nlm/data`. Set
 `NOTEBOOKLM_MCP_CLI_PATH` in the MCP client's environment to a persistent directory
-if you want profiles to survive temporary-file cleanup. For terminal login, use
-the same variable and directory:
+if you want profiles to survive temporary-file cleanup. If you use a separately
+installed `uvx` for terminal login, use the same variable and directory:
 
 ```sh
 uvx --from notebooklm-mcp-cli@latest nlm login --storage file

@@ -20,6 +20,7 @@
     "proxy.js",
     "native-cli.js",
     "login.js",
+    "uvx.js",
     "README.md",
     "LICENSE"
   ],
@@ -28,7 +29,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check cli.js && node --check proxy.js && node --check native-cli.js && node --check login.js && node --test",
+    "check": "node --check cli.js && node --check proxy.js && node --check native-cli.js && node --check login.js && node --check uvx.js && node --test",
     "release:prepare": "npm run check && node scripts/prepare-release.mjs",
     "release:publish": "node scripts/publish-release.mjs",
     "release:queue": "node scripts/release-queue.mjs"
@@ -38,5 +39,8 @@
   },
   "dependencies": {
     "proper-lockfile": "^4.1.2"
+  },
+  "optionalDependencies": {
+    "uv-runtime": "^0.1.1"
   }
 }

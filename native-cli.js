@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
+import { uvxInvocation } from './uvx.js';
 
 export const nativeTools = [
   {
@@ -57,7 +58,8 @@ export function nativeArguments(name, input = {}) {
 export async function runNative({ command, args, cwd, env, name, input = {}, signal }) {
   const argv = nativeArguments(name, input);
   signal.throwIfAborted();
-  const child = spawn(command, [...args, ...argv], {
+  const invocation = uvxInvocation(command, [...args, ...argv]);
+  const child = spawn(invocation.command, invocation.args, {
     cwd: resolve(cwd, input.cwd ?? '.'), env, shell: false, windowsHide: true,
     detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
   });

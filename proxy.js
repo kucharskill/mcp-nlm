@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { nativeTools, nativeArguments, runNative, killTree, cliResult } from './native-cli.js';
 import { sharedLogin } from './login.js';
+import { uvxInvocation } from './uvx.js';
 
 const key = id => JSON.stringify(id);
 const modern = version => typeof version === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(version) && version >= '2026-07-28';
@@ -125,7 +126,8 @@ export class StdioProxy {
   }
   async ensureStarted() {
     if (this.child || this.closed) return;
-    const child = spawn(this.command, this.args, { cwd: this.cwd, env: this.env, windowsHide: true,
+    const invocation = uvxInvocation(this.command, this.args);
+    const child = spawn(invocation.command, invocation.args, { cwd: this.cwd, env: this.env, shell: false, windowsHide: true,
       detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
     this.backendDone = new Promise(resolveExit => child.once('close', resolveExit));

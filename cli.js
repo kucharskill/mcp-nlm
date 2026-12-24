@@ -13,7 +13,7 @@ if (args.length) {
     process.exit(0);
   }
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
-    console.log('Usage: mcp-nlm [--help | --version]\n\nStart the on-demand NotebookLM stdio MCP proxy (default).\nRequires Node.js 22+ and uvx on PATH.');
+    console.log('Usage: mcp-nlm [--help | --version]\n\nStart the on-demand NotebookLM stdio MCP proxy (default).\nRequires Node.js 22+. Windows x64 with Node.js 22.18+ manages uv automatically; other environments require uvx on PATH.');
     process.exit(0);
   }
   console.error('Unknown argument. Run mcp-nlm --help.');
@@ -22,6 +22,7 @@ if (args.length) {
 
 const cwd = join(tmpdir(), 'uvx', 'nlm');
 const data = process.env.NOTEBOOKLM_MCP_CLI_PATH || join(cwd, 'data');
+await mkdir(cwd, { recursive: true });
 await mkdir(data, { recursive: true });
 const proxy = new StdioProxy({
   command: 'uvx',
