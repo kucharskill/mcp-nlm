@@ -1,3 +1,4 @@
+import { pinUvRuntime } from './pin-uv.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
@@ -70,6 +71,7 @@ async function main() {
   const reserve = async (source, version) => {
     git('worktree', 'add', '--detach', work, source);
     try {
+      pinUvRuntime(work);
       const packageFile = join(work, 'package.json');
       const lockFile = join(work, 'package-lock.json');
       const metadata = JSON.parse(await readFile(packageFile, 'utf8'));

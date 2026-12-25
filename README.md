@@ -13,8 +13,9 @@ legacy pings locally and keeps no discovery cache or command/environment logs.
 ## Connect an MCP client
 
 Install Node.js 22 or newer. On Windows x64 with Node.js x64 22.18 or newer,
-the adapter prefers a matching pair of `uv.exe` and `uvx.exe` on your trusted
-`PATH`. If none is available, it manages Astral's latest stable uv release,
+the adapter prefers `uv.exe` on your trusted `PATH`.
+If `uvx.exe` is missing, it uses `uv tool run`. If neither is available,
+it manages Astral's latest stable uv release,
 checks for updates at most once per 24 hours and reuses verified files offline.
 Other platforms and older supported Node.js versions require `uvx` on
 PATH. Add this server to your client's MCP configuration:
