@@ -13,7 +13,7 @@ if (args.length) {
     process.exit(0);
   }
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
-    console.log('Usage: mcp-nlm [--help | --version]\n\nStart the on-demand NotebookLM stdio MCP proxy (default).\nRequires Node.js 22+. Windows x64 with Node.js 22.18+ manages uv automatically; other environments require uvx on PATH.');
+    console.log('Usage: mcp-nlm [--help | --version]\n\nStart the on-demand NotebookLM stdio MCP proxy (default).\nRequires Node.js 22+. Windows x64 with Node.js 22.18+ prefers matching uv and uvx on PATH and downloads uv if needed; other environments require uvx on PATH.');
     process.exit(0);
   }
   console.error('Unknown argument. Run mcp-nlm --help.');

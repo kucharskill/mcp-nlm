@@ -14,5 +14,5 @@ export function uvxInvocation(command, args, { platform = process.platform, arch
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const bin = manifest.bin?.['uv-runtime'];
   if (typeof bin !== 'string' || !bin) throw new Error('uv-runtime does not expose its CLI');
-  return { command: process.execPath, args: [resolve(dirname(manifestPath), bin), '--preferred-runtime', 'latest', 'uvx', ...args] };
+  return { command: process.execPath, args: [resolve(dirname(manifestPath), bin), '--preferred-runtime', 'local', 'uvx', ...args] };
 }

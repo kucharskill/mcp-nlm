@@ -20,6 +20,6 @@ test('server, native CLI and login preserve every uvx argument through the publi
     ['--from', 'notebooklm-mcp-cli@latest', 'nlm', '--help'],
     ['--from', 'notebooklm-mcp-cli@latest', 'nlm', 'login', '--storage', 'file', '--profile', 'work'] ]) {
     assert.deepEqual(uvxInvocation('uvx', args, windows), { command: process.execPath,
-      args: [resolve(dirname(manifest), 'cli.js'), '--preferred-runtime', 'latest', 'uvx', ...args] });
+      args: [resolve(dirname(manifest), 'cli.js'), '--preferred-runtime', 'local', 'uvx', ...args] });
   }
 });
