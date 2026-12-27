@@ -5,10 +5,9 @@ tools for signing in and running the native CLI. This stdio adapter delegates to
 [`notebooklm-mcp-cli`](https://github.com/jacob-bd/gemini-notebook-mcp-cli), preserving
 upstream tool names, arguments, schemas and results.
 
-For shared discovery caching and idle process cleanup, run the adapter behind
-[mcpLazyProxy](https://github.com/kucharskill/mcpLazyProxy). When connected directly,
-the upstream process stays alive until the client disconnects. The adapter answers
-legacy pings locally and keeps no discovery cache or command/environment logs.
+With a direct connection, the upstream process runs until the client disconnects.
+The adapter answers legacy pings locally and keeps no discovery cache or
+command/environment logs.
 
 ## Connect an MCP client
 
@@ -32,7 +31,9 @@ PATH. Add this server to your client's MCP configuration:
 ```
 
 > [!TIP]
-> To limit the impact of duplicate and orphaned MCP processes in applications such as Codex, Claude Code, etc., we recommend running this server through [mcpLazyProxy](https://github.com/kucharskill/mcpLazyProxy).
+> To reduce duplicate and orphaned MCP processes and avoid filling the AI model’s context with unused tool definitions in applications such as Codex and Claude Code, we recommend using [MCP Hub Launcher](https://github.com/kucharskill/MCPHubLauncher) on Windows x64.
+>
+> It combines lightweight, on-demand tool discovery with [MCPHub](https://github.com/samanhappy/mcphub) for centralized server management, shared connections, on-demand startup, and automatic shutdown of idle stdio servers.
 
 Check the proxy version:
 
